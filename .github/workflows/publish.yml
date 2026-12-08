@@ -1,0 +1,54 @@
+name: Publish runtime to npm next
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Expected package version (without v)
+        required: true
+        type: string
+      integrity:
+        description: Expected npm pack SHA-512 integrity (sha512-...)
+        required: true
+        type: string
+permissions: {}
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'huaxel/pi-agent-runtime' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: npm test
+      - name: Verify and publish the exact tarball
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          EXPECTED_INTEGRITY: ${{ inputs.integrity }}
+        run: |
+          set -euo pipefail
+          package='@juanbenjumea/pi-agent-runtime'
+          [[ $(node -p 'require("./package.json").name') == "$package" ]]
+          [[ $(node -p 'require("./package.json").version') == "$EXPECTED_VERSION" ]]
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          archive="$dir/$(npm pack --silent --pack-destination "$dir")"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          if [[ $integrity != "$EXPECTED_INTEGRITY" ]]; then
+            printf 'Unexpected tarball integrity: %s\n' "$integrity" >&2
+            exit 1
+          fi
+          npm publish "$archive" --tag next --access public
+          [[ $(npm view "$package@$EXPECTED_VERSION" dist.integrity --prefer-online) == "$integrity" ]]
+          [[ $(npm view "$package@next" version --prefer-online) == "$EXPECTED_VERSION" ]]

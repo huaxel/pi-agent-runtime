@@ -4,9 +4,18 @@ Run `npm ci --ignore-scripts`, `npm run check`, and `npm test` from a clean
 checkout. Run the subprocess tests on Linux, macOS, and Windows before
 releasing a change to process supervision.
 
-Use `npm pack` to build the installable archive. For a published version,
-compare the archive's SHA-512 digest (base64) with the `dist.integrity` value
-reported by `npm view @juanbenjumea/pi-agent-runtime@VERSION dist.integrity`.
+Use `npm pack --json` to build the installable archive and obtain its
+`integrity` value. Dispatch the **Publish runtime to npm next** workflow on
+`main` with the reviewed package version and integrity. It runs the checks,
+packs the archive, and refuses to publish if the archive differs. It then
+publishes to `next` only and verifies the registry integrity and tag.
+
+The npm Trusted Publisher must be configured for `huaxel/pi-agent-runtime`,
+workflow `publish.yml`, with permission for `npm publish`. GitHub's hosted
+runner uses OIDC; no npm token secret is needed. The first successful OIDC
+publish validates a new trust configuration. If verification fails after
+publishing, check the registry before retrying: npm versions cannot be
+republished. Promoting `next` to `latest` is a separate release decision.
 
 To check adapter registration, pass trusted Claude, Vibe, and agy source
 checkouts to `scripts/check-consumer-packs.sh`, in that order. The script runs
