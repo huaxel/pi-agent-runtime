@@ -23,7 +23,12 @@ export interface AgentProcessOptions extends AgentStdioOptions {
 export interface StopOptions {
   /** Allow a cooperative process to exit on EOF, then try SIGTERM on POSIX. */
   graceful?: boolean;
+  /** Budget for each cooperative phase; a forced stop skips both. */
   graceMs?: number;
+  /**
+   * Budget for the forced transition, measured from the first call that forces
+   * it. A later forced call joins that transition instead of extending it.
+   */
   killWaitMs?: number;
 }
 
@@ -42,7 +47,11 @@ export interface AgentProcess extends AgentStdio {
   /** Whether the child is still accepting frames. A write can still race process exit. */
   readonly writable: boolean;
   readonly exitCode: number | null;
-  /** Stop once. A later immediate stop escalates an in-progress graceful shutdown. */
+  /**
+   * Stop once. A later immediate stop escalates an in-progress graceful
+   * shutdown: it wakes that caller's wait and both observe the same settlement.
+   * The first forced call decides the kill budget; later calls join it.
+   */
   stop(options?: StopOptions): Promise<Exit>;
 }
 
@@ -99,12 +108,27 @@ function forceProcess(child: ChildProcessWithoutNullStreams, deadlineMs: number)
   task.unref();
 }
 
-/** Attach once to a spawned child when the adapter owns its launch and teardown. */
+/**
+ * Attach once to a spawned child when the adapter owns its launch and teardown.
+ *
+ * `stderr` must stay an unencoded byte stream for the lifetime of the
+ * attachment: attach before calling `setEncoding()`, and do not use object
+ * mode or string writes. A stream that already reports an encoding or object
+ * mode throws a `TypeError` here, before any listener is installed, instead
+ * of failing later inside the `data` handler where the caller cannot catch it.
+ * The check runs once, so a caller that changes the stream afterwards is not
+ * detected.
+ */
 export function attachAgentStdio(
   { stdin, stderr }: Pick<ChildProcess, "stdin" | "stderr">,
   options: AgentStdioOptions = {},
 ): AgentStdio {
   const tailLimit = nonnegative(options.stderrTailBytes ?? 8192, "stderrTailBytes");
+  // The tail stores raw bytes and the observer decodes them itself. A decoded
+  // or object-mode stream would fail from the data event instead of at attach.
+  if (stderr && (stderr.readableEncoding !== null || stderr.readableObjectMode)) {
+    throw new TypeError("attachAgentStdio requires stderr in byte mode: attach before setting an encoding");
+  }
   let tail = Buffer.alloc(0);
   // Writes report their own errors via callbacks. A later EPIPE when there is
   // no writer (including after stop) must not be an uncaught stream error.
@@ -166,16 +190,50 @@ export function startAgentProcess(command: string, args: readonly string[], opti
   let error: Error | undefined;
   let stopping: Promise<Exit> | undefined;
   let accepting = true;
-  let forceRequested = false;
+  let forced: Promise<Exit> | undefined;
+  let forcedBegan: Promise<undefined> | undefined;
+  let wakeForced: (() => void) | undefined;
   const closed = new Promise<Exit>((resolve) => {
     child.on("error", (failure: Error) => { error ??= failure; });
     child.once("close", (code, signal) => resolve({ code, signal, ...(error ? { error } : {}) }));
   });
 
-  function force(deadlineMs: number): void {
-    if (forceRequested) return;
+  // A forced transition ends a wait early: after the leader exits a descendant
+  // can keep the pipes open, so only the caller's own deadline bounds it.
+  async function waitForClose(ms: number): Promise<Exit | undefined> {
+    let timer: NodeJS.Timeout | undefined;
+    forcedBegan ??= new Promise<undefined>((resolve) => { wakeForced = () => resolve(undefined); });
+    try {
+      return await Promise.race([
+        closed,
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); }),
+        forcedBegan,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // One forced transition per shutdown: it signals once, starts the kill budget,
+  // and releases any grace wait it was asked to shorten. Later calls join that
+  // result instead of starting a second loop or extending the budget.
+  function force(deadlineMs: number): Promise<Exit> {
+    if (forced) return forced;
     forceProcess(child, deadlineMs);
-    forceRequested = true;
+    forced = (async () => {
+      const killed = await within(closed, deadlineMs);
+      if (killed) return killed;
+      // Descendants outside the managed process group may still hold open
+      // pipes. Release our descriptors rather than waiting indefinitely.
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      throw new Error("Agent process did not close within the shutdown deadline");
+    })();
+    // Release a grace wait that this transition was asked to shorten. Waiters
+    // wake a microtask later, once `forced` is set.
+    wakeForced?.();
+    return forced;
   }
 
   return {
@@ -192,31 +250,29 @@ export function startAgentProcess(command: string, args: readonly string[], opti
       nonnegative(graceMs, "graceMs");
       nonnegative(killWaitMs, "killWaitMs");
       accepting = false;
-      if (!graceful) force(killWaitMs);
-      if (stopping) return stopping;
+      // A forced call escalates the shutdown already in progress. It joins the
+      // shared forced transition, so the graceful caller's remaining grace
+      // period and this caller's own budget both stop mattering.
+      if (stopping) return graceful ? stopping : force(killWaitMs);
       stopping = (async () => {
         if (graceful) {
           child.stdin.end();
-          const drained = await within(closed, graceMs);
+          const drained = await waitForClose(graceMs);
           if (drained) return drained;
-          if (process.platform !== "win32" && !forceRequested && alive(child)) {
+          if (forced) return forced;
+          if (process.platform !== "win32" && alive(child)) {
             signalProcess(child, "SIGTERM");
-            const terminated = await within(closed, graceMs);
+            const terminated = await waitForClose(graceMs);
             if (terminated) return terminated;
+            if (forced) return forced;
           }
         }
-        force(killWaitMs);
-        const killed = await within(closed, killWaitMs);
-        if (killed) return killed;
-        // Descendants outside the managed process group may still hold open
-        // pipes. Release our descriptors rather than waiting indefinitely.
-        child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        throw new Error("Agent process did not close within the shutdown deadline");
+        return force(killWaitMs);
       })().catch((failure) => {
         stopping = undefined;
-        forceRequested = false;
+        forced = undefined;
+        forcedBegan = undefined;
+        wakeForced = undefined;
         throw failure;
       });
       return stopping;
