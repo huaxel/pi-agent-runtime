@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { createInterface } from "node:readline";
+import { startAgentProcess } from "../dist/index.js";
+
+// Only initialize the protocol. Do not authenticate, create a Vibe session,
+// send a model prompt, or echo any returned model/account metadata.
+const cases = {
+  vibe: {
+    command: process.env.VIBE_ACP_BIN || "vibe-acp", args: [],
+    frame: {
+      jsonrpc: "2.0", id: 1, method: "initialize",
+      params: { protocolVersion: 1, clientInfo: { name: "pi-agent-runtime-smoke", version: "0.1.0" }, clientCapabilities: {} },
+    },
+    matches: (frame) => frame.jsonrpc === "2.0" && frame.id === 1,
+    success: (frame) => frame.result?.protocolVersion === 1,
+  },
+  claude: {
+    command: process.env.PI_CLAUDE_CODE_COMMAND || "claude",
+    args: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
+      "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--no-session-persistence"],
+    frame: { type: "control_request", request_id: "runtime-test", request: { subtype: "initialize" } },
+    matches: (frame) => frame.type === "control_response" && frame.response?.request_id === "runtime-test",
+    success: (frame) => frame.response?.subtype === "success",
+  },
+};
+
+for (const name of process.argv.slice(2)) {
+  const spec = cases[name];
+  assert.ok(spec, `Expected one of: ${Object.keys(cases).join(", ")}`);
+  const env = { ...process.env };
+  if (name === "claude") {
+    // Match the subscription adapter's default: don't inherit API-key auth.
+    for (const key of Object.keys(env)) if (key.toUpperCase() === "ANTHROPIC_API_KEY") delete env[key];
+    env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+    env.DISABLE_TELEMETRY = "1";
+  }
+  const child = startAgentProcess(spec.command, spec.args, { cwd: process.cwd(), env });
+  const lines = createInterface({ input: child.stdout });
+  const deadline = setTimeout(() => { void child.stop({ graceful: false }).catch(() => {}); }, 8000);
+  let received = false;
+  try {
+    await child.write(spec.frame);
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const frame = JSON.parse(line);
+      if (!spec.matches(frame)) continue;
+      assert.ok(spec.success(frame), `${name} rejected initialization`);
+      received = true;
+      break;
+    }
+    assert.ok(received, `${name} did not answer initialize`);
+    console.log(`${name}: initialize and shutdown passed`);
+  } finally {
+    clearTimeout(deadline);
+    lines.close();
+    await child.stop();
+  }
+}
