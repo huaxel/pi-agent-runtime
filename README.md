@@ -21,8 +21,11 @@ await worker.stop();
 - `stop()` closes stdin, waits briefly, and on POSIX tries SIGTERM before
   SIGKILL. A forced stop skips the graceful path. POSIX children are launched
   in their own process group. Call `stop()` on host teardown: detached workers
-  can outlive the host. The helper does not signal a group after observing its
-  leader exit, and cannot contain descendants that leave the group. On Windows
+  can outlive the host. A second forced `stop()` escalates a shutdown already
+  in progress: it wakes the graceful caller's wait and both observe the same
+  settlement, bounded by the first forced call's `killWaitMs`. The helper does
+  not signal a group after observing its leader exit, and cannot contain
+  descendants that leave the group. On Windows
   a forced stop uses `taskkill /T /F` with a direct-child fallback. Windows shell
   shim parsing stays with the caller. This is not a sandbox.
 - A launch signal prevents a spawn if already aborted. In-flight cancellation
@@ -33,6 +36,14 @@ An adapter that needs a different shutdown policy can attach `attachAgentStdio`
 exactly once to a spawned child and keep ownership of launching, stdout,
 and termination. The agy prototype uses this path to retain its existing
 post-exit process-group cleanup behavior.
+
+Attach before setting an encoding on the child's stderr, and keep that stream
+in byte mode: the helper stores raw bytes and decodes them itself for `onStderr`.
+A stderr stream that already reports an encoding (`setEncoding(...)`) or object
+mode throws a `TypeError` during `attachAgentStdio`, before any listener is
+installed, rather than failing later from the `data` event. This is checked once
+at attach time, so a stream the caller changes afterwards is not revalidated.
+A stderr pipe created by `spawn` already satisfies the requirement.
 
 ## Verification
 
