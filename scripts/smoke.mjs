@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { startAgentProcess } from "../dist/index.js";
+
+const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
 // Only initialize the protocol. Do not authenticate, create a Vibe session,
 // send a model prompt, or echo any returned model/account metadata.
@@ -9,7 +12,7 @@ const cases = {
     command: process.env.VIBE_ACP_BIN || "vibe-acp", args: [],
     frame: {
       jsonrpc: "2.0", id: 1, method: "initialize",
-      params: { protocolVersion: 1, clientInfo: { name: "pi-agent-runtime-smoke", version: "0.1.0" }, clientCapabilities: {} },
+      params: { protocolVersion: 1, clientInfo: { name: "pi-agent-runtime-smoke", version }, clientCapabilities: {} },
     },
     matches: (frame) => frame.jsonrpc === "2.0" && frame.id === 1,
     success: (frame) => frame.result?.protocolVersion === 1,
