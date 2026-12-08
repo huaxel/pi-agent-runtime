@@ -50,5 +50,21 @@ jobs:
             exit 1
           fi
           npm publish "$archive" --tag next --access public
-          [[ $(npm view "$package@$EXPECTED_VERSION" dist.integrity --prefer-online) == "$integrity" ]]
-          [[ $(npm view "$package@next" version --prefer-online) == "$EXPECTED_VERSION" ]]
+
+          # Registry reads can lag a successful publish. Retry reads only.
+          view_flags=(--prefer-online --fetch-retries=0 --fetch-timeout=5000)
+          for attempt in {1..15}; do
+            if observed=$(npm view "$package@$EXPECTED_VERSION" dist.integrity "${view_flags[@]}") && [[ -n "$observed" ]]; then
+              if [[ "$observed" != "$integrity" ]]; then
+                echo '::error::Published tarball integrity mismatch. Inspect the registry before retrying.'
+                exit 1
+              fi
+              if tag=$(npm view "$package" dist-tags.next "${view_flags[@]}") && [[ "$tag" == "$EXPECTED_VERSION" ]]; then
+                printf 'Verified %s@%s integrity and next tag\n' "$package" "$EXPECTED_VERSION"
+                exit 0
+              fi
+            fi
+            if (( attempt < 15 )); then sleep 5; fi
+          done
+          echo '::error::npm accepted the publish, but registry verification did not converge. Inspect the registry before retrying.'
+          exit 1

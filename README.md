@@ -45,6 +45,20 @@ installed, rather than failing later from the `data` event. This is checked once
 at attach time, so a stream the caller changes afterwards is not revalidated.
 A stderr pipe created by `spawn` already satisfies the requirement.
 
+## Reading stdout frames
+
+`readFrames(worker.stdout, { maxFrameBytes, signal })` yields UTF-8 lines
+without their LF or CRLF delimiters. Empty lines and a nonempty final line
+without LF are yielded. The limit counts raw bytes before LF, including the
+CR in CRLF; it applies even if the whole oversized line arrives in one chunk.
+`FrameTooLargeError` never includes the frame contents. JSON parsing and the
+handling of blank or non-JSON lines stay with the adapter.
+
+Use a byte-mode stream and don't attach a second reader. The iterator yields
+one frame at a time; it does not queue decoded frames. It destroys stdout on
+abort, framing failure, or early return. The adapter must still stop the worker
+when abandoning the connection.
+
 ## Verification
 
 ```sh

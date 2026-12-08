@@ -4,8 +4,10 @@ Run `npm ci --ignore-scripts`, `npm run check`, and `npm test` from a clean
 checkout. Run the subprocess tests on Linux, macOS, and Windows before
 releasing a change to process supervision.
 
-Use `npm pack --json` to build the installable archive and obtain its
-`integrity` value. Dispatch the **Publish runtime to npm next** workflow on
+Use the publish workflow's Node/npm toolchain (currently Node `24.22.3`
+and npm `11.19.1`) to run `npm pack --json` and obtain the archive's
+`integrity` value. Another npm version can produce a different archive hash
+from identical package files. Dispatch the **Publish runtime to npm next** workflow on
 `main` with the reviewed package version and integrity. It runs the checks,
 packs the archive, and refuses to publish if the archive differs. It then
 publishes to `next` only and verifies the registry integrity and tag.

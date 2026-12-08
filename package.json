@@ -1,6 +1,6 @@
 {
   "name": "@juanbenjumea/pi-agent-runtime",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Subprocess lifecycle primitives for Pi agent adapters",
   "type": "module",
   "license": "MIT",
