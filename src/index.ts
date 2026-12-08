@@ -5,6 +5,8 @@ import { win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { clearTimeout, setTimeout } from "node:timers";
 
+export { FrameTooLargeError, readFrames, type ReadFramesOptions } from "./read-frames.js";
+
 export interface AgentStdioOptions {
   stderrTailBytes?: number;
   /** Optional UTF-8 stderr observer. The callback must not throw. */

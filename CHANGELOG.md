@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Add `readFrames` and `FrameTooLargeError` for reading byte-bounded UTF-8
+  lines from unencoded worker stdout. Adapters still own JSON parsing and
+  worker teardown.
+
 ## 0.1.1
 
 - A forced stop now interrupts an in-progress graceful wait. All callers share
