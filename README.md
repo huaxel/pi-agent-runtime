@@ -64,9 +64,9 @@ prompt. The deadline bounds how long a nonresponsive CLI can block the check.
 
 ## Adoption
 
-The isolated prototypes use the packaged runtime for Claude's worker and
-Vibe's ACP connection, and the stdio helpers for agy's conversation worker.
-No installed extension depends on it yet. Before promotion, verify native
-Windows teardown and installation from the chosen reproducible package source.
-Run the Claude and Vibe initialize-only smoke checks in the target profile.
+`pi-claude-code` uses `startAgentProcess` for its worker, `pi-vibe-acp` for its
+ACP connection, and `pi-agy` uses `attachAgentStdio` for its conversation
+worker. Each pins an exact published runtime version. Before bumping that pin,
+run `scripts/check-consumer-packs.sh` against the three adapter checkouts and
+the Claude and Vibe initialize-only smoke checks in the target profile.
 Transcript ownership, session reuse, permissions, and retries stay in the adapters.

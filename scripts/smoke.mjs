@@ -36,8 +36,13 @@ for (const name of process.argv.slice(2)) {
   }
   const child = startAgentProcess(spec.command, spec.args, { cwd: process.cwd(), env });
   const lines = createInterface({ input: child.stdout });
-  const deadline = setTimeout(() => { void child.stop({ graceful: false }).catch(() => {}); }, 8000);
+  let timedOut = false;
+  const deadline = setTimeout(() => {
+    timedOut = true;
+    void child.stop({ graceful: false }).catch(() => {});
+  }, 8000);
   let received = false;
+  let exit;
   try {
     await child.write(spec.frame);
     for await (const line of lines) {
@@ -48,11 +53,14 @@ for (const name of process.argv.slice(2)) {
       received = true;
       break;
     }
-    assert.ok(received, `${name} did not answer initialize`);
-    console.log(`${name}: initialize and shutdown passed`);
+    assert.ok(received, timedOut ? `${name} did not answer initialize within 8s` : `${name} did not answer initialize`);
   } finally {
     clearTimeout(deadline);
     lines.close();
-    await child.stop();
+    exit = await child.stop();
   }
+  // Only claim success once the worker has actually been torn down.
+  assert.ok(!exit.error, `${name} failed during shutdown: ${exit.error?.message}`);
+  const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
+  console.log(`${name}: initialize passed; shutdown completed (${how})`);
 }
