@@ -4,20 +4,24 @@ Run `npm ci --ignore-scripts`, `npm run check`, and `npm test` from a clean
 checkout. Run the subprocess tests on Linux, macOS, and Windows before
 releasing a change to process supervision.
 
-Use the publish workflow's Node/npm toolchain (currently Node `24.22.3`
-and npm `11.19.1`) to run `npm pack --json` and obtain the archive's
-`integrity` value. Another npm version can produce a different archive hash
-from identical package files. Dispatch the **Publish runtime to npm next** workflow on
-`main` with the reviewed package version and integrity. It runs the checks,
-packs the archive, and refuses to publish if the archive differs. It then
-publishes to `next` only and verifies the registry integrity and tag.
+Use the same official Linux x64 Node distribution as the publish runner
+(currently Node `24.22.3` with npm `11.19.1`) to run `npm pack --json` and
+obtain the archive's `integrity` value. Different npm versions or Node builds
+can produce different compressed bytes from identical package files. Dispatch
+**Publish runtime to npm next** on `main` with the reviewed version and
+integrity. The workflow refuses to publish if the archive differs. It uploads
+once to `next`, then checks registry integrity and the tag in a separate,
+read-only step that polls for up to 10 minutes.
 
 The npm Trusted Publisher must be configured for `huaxel/pi-agent-runtime`,
 workflow `publish.yml`, with permission for `npm publish`. GitHub's hosted
 runner uses OIDC; no npm token secret is needed. The first successful OIDC
-publish validates a new trust configuration. If verification fails after
-publishing, check the registry before retrying: npm versions cannot be
-republished. Promoting `next` to `latest` is a separate release decision.
+publish validates a new trust configuration. If the upload step succeeds but
+verification fails, do not rerun the publish. Check
+`npm view @juanbenjumea/pi-agent-runtime@<version> dist.integrity --prefer-online`
+against the reviewed checksum and check
+`npm view @juanbenjumea/pi-agent-runtime dist-tags.next --prefer-online`.
+Promoting `next` to `latest` is a separate release decision.
 
 To check adapter registration, pass trusted Claude, Vibe, and agy source
 checkouts to `scripts/check-consumer-packs.sh`, in that order. The script runs
