@@ -18,7 +18,11 @@ jobs:
   publish:
     if: github.repository == 'huaxel/pi-agent-runtime' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      PACKAGE_NAME: '@juanbenjumea/pi-agent-runtime'
+      EXPECTED_VERSION: ${{ inputs.version }}
+      EXPECTED_INTEGRITY: ${{ inputs.integrity }}
     permissions:
       contents: read
       id-token: write
@@ -32,14 +36,10 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
       - run: npm test
-      - name: Verify and publish the exact tarball
-        env:
-          EXPECTED_VERSION: ${{ inputs.version }}
-          EXPECTED_INTEGRITY: ${{ inputs.integrity }}
+      - name: Check checksum and publish to next
         run: |
           set -euo pipefail
-          package='@juanbenjumea/pi-agent-runtime'
-          [[ $(node -p 'require("./package.json").name') == "$package" ]]
+          [[ $(node -p 'require("./package.json").name') == "$PACKAGE_NAME" ]]
           [[ $(node -p 'require("./package.json").version') == "$EXPECTED_VERSION" ]]
           dir=$(mktemp -d)
           trap 'rm -rf -- "$dir"' EXIT
@@ -51,20 +51,29 @@ jobs:
           fi
           npm publish "$archive" --tag next --access public
 
-          # Registry reads can lag a successful publish. Retry reads only.
+      - name: Verify published integrity and next tag
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          # npm can accept an upload minutes before read replicas expose it.
+          # This step never publishes or changes a tag.
+          deadline=$((SECONDS + 600))
           view_flags=(--prefer-online --fetch-retries=0 --fetch-timeout=5000)
-          for attempt in {1..15}; do
-            if observed=$(npm view "$package@$EXPECTED_VERSION" dist.integrity "${view_flags[@]}") && [[ -n "$observed" ]]; then
-              if [[ "$observed" != "$integrity" ]]; then
-                echo '::error::Published tarball integrity mismatch. Inspect the registry before retrying.'
+          while (( SECONDS < deadline )); do
+            if observed=$(npm view "$PACKAGE_NAME@$EXPECTED_VERSION" dist.integrity "${view_flags[@]}" 2>/dev/null) && [[ -n "$observed" ]]; then
+              if [[ "$observed" != "$EXPECTED_INTEGRITY" ]]; then
+                echo '::error::Published tarball integrity mismatch. Inspect the registry; do not republish.'
                 exit 1
               fi
-              if tag=$(npm view "$package" dist-tags.next "${view_flags[@]}") && [[ "$tag" == "$EXPECTED_VERSION" ]]; then
-                printf 'Verified %s@%s integrity and next tag\n' "$package" "$EXPECTED_VERSION"
+              if tag=$(npm view "$PACKAGE_NAME" dist-tags.next "${view_flags[@]}" 2>/dev/null) && [[ "$tag" == "$EXPECTED_VERSION" ]]; then
+                printf 'Verified %s@%s integrity and next tag\n' "$PACKAGE_NAME" "$EXPECTED_VERSION"
                 exit 0
               fi
             fi
-            if (( attempt < 15 )); then sleep 5; fi
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then break; fi
+            printf 'Waiting for npm to expose %s@%s and its next tag\n' "$PACKAGE_NAME" "$EXPECTED_VERSION"
+            sleep "$((remaining < 10 ? remaining : 10))"
           done
-          echo '::error::npm accepted the publish, but registry verification did not converge. Inspect the registry before retrying.'
+          echo '::error::The upload succeeded, but npm did not expose the expected integrity and next tag within the verification window. Check the registry; do not republish.'
           exit 1
