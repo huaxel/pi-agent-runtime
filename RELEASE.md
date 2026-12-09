@@ -24,3 +24,22 @@ checkouts to `scripts/check-consumer-packs.sh`, in that order. The script runs
 package build scripts. Use `--from-registry` to check the published runtime;
 set `PI_RUNTIME_PI_SDK_DIR` if Pi's installed SDK is not found automatically.
 This check uses an isolated Pi profile and does not send model prompts.
+
+One adapter can adopt a published runtime without the others bumping in
+lockstep: `--from-registry --adapter agy AGY_WORKTREE` packs only that
+checkout, installs the published runtime at the root, and asserts that the
+selected provider registers in an isolated Pi profile. It proves the expected
+provider is registered; it does not prove that no other provider can register.
+The checkout must already pin the target version and provide the package mapped
+to the selected adapter. To rehearse before an adapter's bump lands,
+`git archive` its known revision into a temporary directory and rewrite only
+that extracted manifest's runtime dependency; never edit another repository's
+working tree. Prefer the three-checkout form when the whole set moves together,
+because it also proves the packs are reproducible.
+
+Both forms exit non-zero before invoking `pi`, packing, or installing whenever
+an argument, a package name, or an exact pin is wrong. Only a wrong argument
+count and an unknown option print the usage line; every other rejection prints a
+specific diagnostic instead. An empty `--adapter` operand and a repeated
+`--adapter` are rejected up front rather than falling back to the combined form
+or overriding the first value.
