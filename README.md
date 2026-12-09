@@ -88,5 +88,9 @@ nonresponsive CLI can block the check.
 ACP connection, and `pi-agy` uses `attachAgentStdio` for its conversation
 worker. Each pins an exact published runtime version. Before bumping that pin,
 run `scripts/check-consumer-packs.sh` against the three adapter checkouts and
-the Claude and Vibe initialize-only smoke checks in the target profile.
+the Claude and Vibe initialize-only smoke checks in the target profile. One
+adapter can verify a published pin on its own with
+`--from-registry --adapter <claude|vibe|agy> <checkout>`; the three-checkout
+form remains the gate when the whole set moves together. Neither form sends a
+model prompt.
 Transcript ownership, session reuse, permissions, and retries stay in the adapters.
