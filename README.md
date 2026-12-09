@@ -74,7 +74,13 @@ shutdown escalation, and POSIX process-group teardown using real subprocesses.
 On Windows they also check that forced stop kills an actual descendant, not
 just the worker. The CI workflow runs the suite on Linux, macOS, and Windows.
 The optional smoke check sends only each CLI's initialize frame, not a model
-prompt. The deadline bounds how long a nonresponsive CLI can block the check.
+prompt, and reports success only when that CLI then exits with code `0` on
+end-of-input. A worker that exits nonzero, or is terminated by a signal, fails
+the check even if it answered initialize. Because an installed CLI can take
+longer than the default 750 ms grace to leave after end-of-input, the smoke
+check calls `stop({ graceMs: 3000 })`; that allowance belongs to the check
+alone, not to the runtime default. The deadline bounds how long a
+nonresponsive CLI can block the check.
 
 ## Adoption
 

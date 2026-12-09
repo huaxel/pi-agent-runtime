@@ -5,6 +5,12 @@ import { startAgentProcess } from "../dist/index.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
+// An installed CLI can need longer than the runtime's 750 ms default to exit
+// after end-of-input (a clean 777 ms exit has been measured), and the default
+// would SIGTERM it mid-shutdown. This smoke check therefore grants a wider
+// allowance of its own; runtime defaults stay as they are for adapters.
+const shutdownGraceMs = 3000;
+
 // Only initialize the protocol. Do not authenticate, create a Vibe session,
 // send a model prompt, or echo any returned model/account metadata.
 const cases = {
@@ -60,10 +66,12 @@ for (const name of process.argv.slice(2)) {
   } finally {
     clearTimeout(deadline);
     lines.close();
-    exit = await child.stop();
+    exit = await child.stop({ graceMs: shutdownGraceMs });
   }
-  // Only claim success once the worker has actually been torn down.
+  // Only claim success once the worker has actually been torn down, and only
+  // for a clean exit: a crash after a valid handshake must not pass.
   assert.ok(!exit.error, `${name} failed during shutdown: ${exit.error?.message}`);
   const how = exit.signal ? `signal ${exit.signal}` : `code ${exit.code}`;
-  console.log(`${name}: initialize passed; shutdown completed (${how})`);
+  assert.ok(!exit.signal && exit.code === 0, `${name} did not exit cleanly: ${how}`);
+  console.log(`${name}: initialize passed; shutdown completed cleanly (code 0)`);
 }
