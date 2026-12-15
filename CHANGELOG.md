@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- Add `killProcessTree` and `signalProcessTree`, the process-group teardown an
+  adapter that owns its launch needs: POSIX group `SIGTERM` with an optional
+  grace before `SIGKILL`, Windows `taskkill /T /F` with a direct-child fallback,
+  and silent best effort on an already-exited worker. `stop()` now uses the same
+  implementation instead of its own copy.
+- Add `IdleReaper`, the warm-worker idle clock: re-arms while the token still
+  owns work, ignores a timer armed for a replaced token, and takes no worker
+  state so the caller decides what closing means.
+- Add `evictLeastRecent` for a capped pool: chooses the least recently used
+  entry that may be evicted, so a full pool closes an idle worker instead of
+  rejecting the next one.
+- Add `canonicalJson`, `digest` and `textFingerprint` for launch profiles and
+  persisted sync records. Key order is by UTF-16 code unit rather than locale,
+  so identical settings hash identically on every machine.
+
 ## 0.2.0
 
 - Add `readFrames` and `FrameTooLargeError` for reading byte-bounded UTF-8
