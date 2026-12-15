@@ -59,6 +59,56 @@ one frame at a time; it does not queue decoded frames. It destroys stdout on
 abort, framing failure, or early return. The adapter must still stop the worker
 when abandoning the connection.
 
+An adapter that has to keep reading after an oversized record — the `agy` driver
+discards the rest of the line and continues the stream — cannot use this reader:
+a framing failure ends the iteration. Keep that recovery in the adapter.
+
+## Terminating a worker tree
+
+`killProcessTree(child, { graceMs, killWaitMs })` reaches the worker and the
+tools it started. Node's `signal` and `timeout` spawn options only reach the
+direct child, so a nested tool keeps running, and keeps writing files, after the
+adapter has reported cancellation; launch the worker detached and this addresses
+its group instead. `graceMs` sends `SIGTERM` and kills after that grace when the
+group is still there (`0` kills at once); `killWaitMs` bounds the Windows
+`taskkill /T /F` helper before it falls back to the direct child.
+
+It is best effort and returns before the child is gone: an exited worker, a
+vanished group, and a refused signal are all silent. Observe the outcome through
+`close` or your own deadline. `signalProcessTree(child, signal)` is the same
+primitive for one signal. Neither reaches a descendant that left the group, and
+neither is a sandbox.
+
+## Keeping a warm worker
+
+`new IdleReaper({ idleMs, onIdle, ownsWork })` holds the idle clock for warm
+workers. `arm(key, token)` starts it, `forget(key)` cancels it, and `clear()`
+stops all of them; the reaper stores no worker state and closes nothing itself.
+Two rules are enforced rather than left to each adapter: a token whose
+`ownsWork` returns true is never reaped (the clock re-arms, so the worker closes
+after the work that justified keeping it), and a timer armed for a replaced
+token does nothing when it fires late. Set `idleMs` to `0` to disable reaping.
+
+The lifetime belongs to the upstream prompt cache the worker sits in front of,
+not to the process: it starts when the worker goes idle, restarts on each use,
+and ends when the cache would have expired anyway.
+
+`evictLeastRecent(entries, { age, canEvict })` removes and returns the least
+recently used entry that may be evicted. A pool at its cap should close an idle
+worker this way rather than reject the next one.
+
+## Fingerprints
+
+`canonicalJson(value)` sorts object keys; `digest(value)` is the SHA-256 of that
+text; `textFingerprint(text)` is a length-prefixed digest for a block of text.
+Adapters use them to fingerprint a launch profile and to store a comparison of
+a system prompt without storing the prompt.
+
+Key order is by UTF-16 code unit, not `localeCompare`: a locale-dependent
+ordering would make the same settings hash differently on two machines, and the
+mismatch reads as a configuration change — the warm worker is replaced and its
+prompt cache is lost.
+
 ## Verification
 
 ```sh
@@ -84,9 +134,12 @@ nonresponsive CLI can block the check.
 
 ## Adoption
 
-`pi-claude-code` uses `startAgentProcess` for its worker, `pi-vibe-acp` for its
-ACP connection, and `pi-agy` uses `attachAgentStdio` for its conversation
-worker. Each pins an exact published runtime version. Before bumping that pin,
+`pi-vibe-acp` uses `startAgentProcess` for its ACP connection and `pi-agy` uses
+`attachAgentStdio` for its conversation worker. `pi-claude-code` does not depend
+on this package yet: it owns its own launch, Windows shim escaping, and
+teardown, and `killProcessTree` (0.3.0) is the piece that would let it drop its
+copy. Each adapter that does depend here pins an exact published runtime
+version. Before bumping that pin,
 run `scripts/check-consumer-packs.sh` against the three adapter checkouts and
 the Claude and Vibe initialize-only smoke checks in the target profile. One
 adapter can verify a published pin on its own with

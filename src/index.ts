@@ -1,10 +1,13 @@
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Readable } from "node:stream";
 import { Buffer } from "node:buffer";
-import { win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { clearTimeout, setTimeout } from "node:timers";
+import { killProcessTree, signalProcessTree } from "./kill-tree.js";
 
+export { canonicalJson, digest, textFingerprint } from "./digest.js";
+export { evictLeastRecent, IdleReaper, type IdleReaperOptions } from "./idle.js";
+export { killProcessTree, signalProcessTree, type KillTreeOptions } from "./kill-tree.js";
 export { FrameTooLargeError, readFrames, type ReadFramesOptions } from "./read-frames.js";
 
 export interface AgentStdioOptions {
@@ -75,39 +78,6 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined
 
 function alive(child: ChildProcessWithoutNullStreams): child is ChildProcessWithoutNullStreams & { pid: number } {
   return child.pid !== undefined && child.exitCode === null && child.signalCode === null;
-}
-
-function signalProcess(child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals): void {
-  if (!alive(child)) return;
-  try {
-    if (process.platform !== "win32") process.kill(-child.pid, signal);
-    else child.kill(signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-}
-
-function forceProcess(child: ChildProcessWithoutNullStreams, deadlineMs: number): void {
-  if (!alive(child)) return;
-  if (process.platform !== "win32") {
-    signalProcess(child, "SIGKILL");
-    return;
-  }
-  // Don't look for taskkill in the current project or on PATH. If the
-  // system executable is unavailable, terminate the direct child instead.
-  const systemRoot = process.env.SystemRoot;
-  if (!systemRoot || !win32.isAbsolute(systemRoot)) {
-    child.kill();
-    return;
-  }
-  const taskkill = win32.join(systemRoot, "System32", "taskkill.exe");
-  const task = spawn(taskkill, ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
-  const fallback = () => { if (alive(child)) child.kill(); };
-  const deadline = setTimeout(() => { task.kill(); fallback(); }, deadlineMs);
-  task.once("error", fallback);
-  task.once("exit", (code) => { if (code !== 0) fallback(); });
-  task.once("close", () => clearTimeout(deadline));
-  task.unref();
 }
 
 /**
@@ -221,7 +191,7 @@ export function startAgentProcess(command: string, args: readonly string[], opti
   // result instead of starting a second loop or extending the budget.
   function force(deadlineMs: number): Promise<Exit> {
     if (forced) return forced;
-    forceProcess(child, deadlineMs);
+    killProcessTree(child, { graceMs: 0, killWaitMs: deadlineMs });
     forced = (async () => {
       const killed = await within(closed, deadlineMs);
       if (killed) return killed;
@@ -263,7 +233,7 @@ export function startAgentProcess(command: string, args: readonly string[], opti
           if (drained) return drained;
           if (forced) return forced;
           if (process.platform !== "win32" && alive(child)) {
-            signalProcess(child, "SIGTERM");
+            signalProcessTree(child, "SIGTERM");
             const terminated = await waitForClose(graceMs);
             if (terminated) return terminated;
             if (forced) return forced;
