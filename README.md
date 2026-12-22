@@ -1,7 +1,7 @@
 # Pi Agent Runtime
 
-A small subprocess foundation for `pi-claude-code`, `pi-vibe-acp`, and
-`pi-agy`. It does not import Pi, speak ACP, or interpret a vendor's
+A small subprocess foundation for [`pi-claude-code`](https://github.com/huaxel/pi-claude-code), [`pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp), and
+[`pi-agy`](https://github.com/huaxel/pi-agy). It does not import Pi, speak ACP, or interpret a vendor's
 `stream-json` frames. The caller chooses the executable, cwd and environment.
 
 ```ts
@@ -134,8 +134,8 @@ nonresponsive CLI can block the check.
 
 ## Adoption
 
-`pi-vibe-acp` uses `startAgentProcess` for its ACP connection and `pi-agy` uses
-`attachAgentStdio` for its conversation worker. `pi-claude-code` does not depend
+[`pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp) uses `startAgentProcess` for its ACP connection and [`pi-agy`](https://github.com/huaxel/pi-agy) uses
+`attachAgentStdio` for its conversation worker. [`pi-claude-code`](https://github.com/huaxel/pi-claude-code) does not depend
 on this package yet: it owns its own launch, Windows shim escaping, and
 teardown, and `killProcessTree` (0.3.0) is the piece that would let it drop its
 copy. Each adapter that does depend here pins an exact published runtime
