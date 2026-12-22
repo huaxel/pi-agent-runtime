@@ -1,8 +1,11 @@
 # Pi Agent Runtime
 
-A small subprocess foundation for [`pi-claude-code`](https://github.com/huaxel/pi-claude-code), [`pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp), and
-[`pi-agy`](https://github.com/huaxel/pi-agy). It does not import Pi, speak ACP, or interpret a vendor's
-`stream-json` frames. The caller chooses the executable, cwd and environment.
+A small subprocess foundation and Agent Client Protocol (ACP) client for
+[`pi-claude-code`](https://github.com/huaxel/pi-claude-code),
+[`pi-vibe-acp`](https://github.com/huaxel/pi-vibe-acp), and
+[`pi-agy`](https://github.com/huaxel/pi-agy). It does not import Pi or interpret
+a vendor's `stream-json` frames. The caller chooses the executable, cwd and
+environment.
 
 ```ts
 import { startAgentProcess } from "@juanbenjumea/pi-agent-runtime";
@@ -44,6 +47,40 @@ mode throws a `TypeError` during `attachAgentStdio`, before any listener is
 installed, rather than failing later from the `data` event. This is checked once
 at attach time, so a stream the caller changes afterwards is not revalidated.
 A stderr pipe created by `spawn` already satisfies the requirement.
+
+## ACP client
+
+`@juanbenjumea/pi-agent-runtime/acp` is the shared stdio JSON-RPC client for
+Agent Client Protocol agents. It owns framing, request settlement, session
+lifecycle, streamed updates, permission requests, deferred client tools, and
+process teardown; vendor policy (model/mode choice, deny rules, prompt
+contents) stays with the adapter.
+
+```ts
+import { AcpClient, supportsSessionClose } from "@juanbenjumea/pi-agent-runtime/acp";
+
+const acp = new AcpClient({
+  command: "agy",
+  args: ["acp"],
+  cwd,
+  onSessionUpdate: (sessionId, update) => { /* render text, tool calls, usage */ },
+  onPermissionRequest: (request) => ({ outcome: { outcome: "cancelled" } }),
+});
+const init = await acp.initialize({ name: "my-adapter", version: "1.0.0" });
+const session = await acp.newSession(cwd);
+const result = await acp.prompt(session.sessionId, "hello");
+await acp.dispose();
+```
+
+- Every request settles once: response, timeout, abort (with `session/cancel`
+  grace), agent exit, or dispose.
+- `prompt()` rejects `signal` aborts with `AcpAbortError` after sending
+  `session/cancel`; if the agent answers `stopReason: "cancelled"` inside the
+  grace window, the result resolves normally.
+- `onClientTool` can return `"deferred"` to answer a filesystem/terminal
+  request later through `deferred.settle()`, which is how an adapter parks a
+  tool call without blocking the read loop.
+- `supportsSessionClose(init)` gates `closeSession` on the agent advertising it.
 
 ## Reading stdout frames
 

@@ -1,7 +1,7 @@
 {
   "name": "@juanbenjumea/pi-agent-runtime",
-  "version": "0.3.0",
-  "description": "Subprocess lifecycle primitives for Pi agent adapters",
+  "version": "0.4.0",
+  "description": "Subprocess lifecycle and Agent Client Protocol (ACP) client primitives for Pi agent adapters",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -19,6 +19,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./acp": {
+      "types": "./dist/acp/index.d.ts",
+      "default": "./dist/acp/index.js"
     }
   },
   "files": [
@@ -30,6 +34,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
+    "check:release-notes": "node scripts/check-release-notes.mjs",
     "test": "npm run build && node --test",
     "prepack": "npm run build",
     "prepublishOnly": "npm run check && npm test"

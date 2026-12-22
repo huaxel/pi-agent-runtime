@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- Add the `@juanbenjumea/pi-agent-runtime/acp` subpath: a newline-delimited
+  JSON-RPC 2.0 `AcpClient` for stdio ACP agents, with initialize/authenticate,
+  session new/load/prompt/cancel/close, config options and modes, streaming
+  `session/update` events, permission requests, deferred client tools,
+  inactivity/hard timeouts, and abort-with-grace. Protocol types are included;
+  the implementation is shared by ACP adapters instead of living in one of them.
+
 ## 0.3.0
 
 - Add `killProcessTree` and `signalProcessTree`, the process-group teardown an

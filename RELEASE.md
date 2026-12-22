@@ -1,5 +1,9 @@
 # Verifying a release
 
+Release notes in `CHANGELOG.md` should stay around 2-3 rows (about 200 words).
+Run `npm run check:release-notes`, and enable the tracked pre-push hook once per
+clone with `git config core.hooksPath .githooks`.
+
 Run `npm ci --ignore-scripts`, `npm run check`, and `npm test` from a clean
 checkout. Run the subprocess tests on Linux, macOS, and Windows before
 releasing a change to process supervision.
