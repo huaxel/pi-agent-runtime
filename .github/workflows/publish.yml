@@ -10,13 +10,18 @@ on:
         description: Expected npm pack SHA-512 integrity (sha512-...)
         required: true
         type: string
+      promote_tag:
+        description: Move an already-published version to this dist-tag instead of publishing
+        required: false
+        default: ''
+        type: string
 permissions: {}
 concurrency:
   group: npm-publish
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.repository == 'huaxel/pi-agent-runtime' && github.ref == 'refs/heads/main'
+    if: github.repository == 'huaxel/pi-agent-runtime' && github.ref == 'refs/heads/main' && inputs.promote_tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -76,4 +81,44 @@ jobs:
             sleep "$((remaining < 10 ? remaining : 10))"
           done
           echo '::error::The upload succeeded, but npm did not expose the expected integrity and next tag within the verification window. Check the registry; do not republish.'
+          exit 1
+
+  promote:
+    if: github.repository == 'huaxel/pi-agent-runtime' && github.ref == 'refs/heads/main' && inputs.promote_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PACKAGE_NAME: '@juanbenjumea/pi-agent-runtime'
+      EXPECTED_VERSION: ${{ inputs.version }}
+      PROMOTE_TAG: ${{ inputs.promote_tag }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.22.3'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Install an npm CLI that supports OIDC dist-tags
+        run: npm install --global npm@11.21.0 && npm --version
+      - name: Promote the requested version to the requested dist-tag
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::version must be X.Y.Z'; exit 1; }
+          [[ "$PROMOTE_TAG" =~ ^[a-z][a-z0-9._-]*$ ]] || { echo '::error::tag must start with a lowercase letter and use lowercase letters, digits, dots, dashes, or underscores'; exit 1; }
+          npm view "$PACKAGE_NAME@$EXPECTED_VERSION" dist.tarball | grep -q "^https://registry.npmjs.org/" || {
+            echo "::error::$PACKAGE_NAME@$EXPECTED_VERSION is not published"; exit 1; }
+          echo "before: $(npm view "$PACKAGE_NAME" dist-tags --json | tr -d '\n ')"
+          npm dist-tag add "$PACKAGE_NAME@$EXPECTED_VERSION" "$PROMOTE_TAG"
+          for attempt in {1..20}; do
+            if observed=$(npm view "$PACKAGE_NAME" "dist-tags.$PROMOTE_TAG" --prefer-online --fetch-retries=0 --fetch-timeout=5000) && [[ "$observed" == "$EXPECTED_VERSION" ]]; then
+              echo "Verified $PACKAGE_NAME $PROMOTE_TAG=$EXPECTED_VERSION"
+              exit 0
+            fi
+            if (( attempt < 20 )); then sleep 5; fi
+          done
+          echo "::error::npm accepted the tag write, but $PROMOTE_TAG=$EXPECTED_VERSION was not confirmed. Inspect registry before retrying."
           exit 1
