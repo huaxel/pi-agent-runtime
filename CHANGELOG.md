@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0
+
+- Add the `@juanbenjumea/pi-agent-runtime/mcp` subpath: the shared Streamable
+  HTTP MCP server slice (`McpServer`, `StreamableHTTPServerTransport`), bridge
+  tool projection helpers (`projectBridgeTools`,
+  `normalizeBridgeInputSchema`, `bridgeToolsFingerprint`, `POLL_TOOL_NAME`,
+  `READ_RESULT_TOOL_NAME`), and the hardened loopback bridge core
+  (`startMcpBridge`, `isBridgeInputWithinBudget`) with session management,
+  park/escalate/poll delivery, optional result paging, and request budgets.
+- Extend `@juanbenjumea/pi-agent-runtime/acp` with standard ACP pieces needed
+  by adapters without forking `AcpClient`: `AcpContentBlock` (`text`/`image`)
+  prompt content, `supportsImagePrompt`, `AcpMcpServer` for `session/new` and
+  `session/load`, `authenticate(methodId, meta?)`, `capabilities._meta`,
+  `AcpAgentCapabilities`, `AcpPromptCapabilities`, and extension hooks
+  (`onNotification`, public `touchActivity`, exported `AcpRequestOptions`).
+- Add `resolveCommand`, `parseAgentVersion`, and `detectAgentVersion` to `./acp`
+  (cached `--version` probe with abort cancellation), plus `readEnvVar` on the
+  main entrypoint for case-insensitive Windows environment lookup.
+- Add transcript sync and reuse primitives (`anchorOf`, `decideReuse`,
+  `ConversationSync`, `TranscriptAnchor`, `ReuseDecision`) implementing Plan
+  006. Note: adopting `anchorOf` changes the fingerprint byte format relative to
+  adapter-local implementations, so existing persisted anchors invalidate once
+  and degrade safely to a full prompt.
+
 ## 0.4.0
 
 - Add the `@juanbenjumea/pi-agent-runtime/acp` subpath: a newline-delimited

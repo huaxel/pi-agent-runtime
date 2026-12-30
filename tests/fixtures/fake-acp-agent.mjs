@@ -106,6 +106,27 @@ async function answerPrompt(id, params) {
     sendResult(id, { stopReason: "end_turn" });
     return;
   }
+  if (behavior === "extension-notify") {
+    setTimeout(() => {
+      send({
+        jsonrpc: "2.0",
+        method: "_session/retrying",
+        params: { sessionId, category: "rate_limit", detail: "retrying" },
+      });
+    }, 50);
+    setTimeout(() => {
+      sendResult(id, { stopReason: "end_turn" });
+    }, 200);
+    return;
+  }
+  if (behavior === "echo-prompt") {
+    sendUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: JSON.stringify(params.prompt) },
+    });
+    sendResult(id, { stopReason: "end_turn" });
+    return;
+  }
   if (behavior === "cancel") {
     pendingPromptId = id;
     pendingPromptSession = sessionId;
@@ -167,21 +188,22 @@ input.on("line", (line) => {
         loadSession: true,
         promptCapabilities: { image: true },
         sessionCapabilities: { close: {} },
+        seenClientCapabilities: params?.clientCapabilities ?? null,
       },
       authMethods: [{ id: "oauth-personal", name: "Continue with Google" }],
     });
     return;
   }
   if (method === "authenticate") {
-    sendResult(id, {});
+    sendResult(id, { _meta: { methodId: params?.methodId, receivedMeta: params?._meta ?? null } });
     return;
   }
   if (method === "session/new") {
-    sendResult(id, sessionResult);
+    sendResult(id, { ...sessionResult, seenMcpServers: params?.mcpServers ?? [] });
     return;
   }
   if (method === "session/load") {
-    sendResult(id, sessionResult);
+    sendResult(id, { ...sessionResult, seenMcpServers: params?.mcpServers ?? [] });
     return;
   }
   if (method === "session/set_config_option") {

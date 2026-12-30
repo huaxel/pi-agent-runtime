@@ -1,7 +1,7 @@
 {
   "name": "@juanbenjumea/pi-agent-runtime",
-  "version": "0.4.0",
-  "description": "Subprocess lifecycle and Agent Client Protocol (ACP) client primitives for Pi agent adapters",
+  "version": "0.5.0",
+  "description": "Subprocess lifecycle, ACP client, MCP bridge, and transcript sync primitives for Pi agent adapters",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -23,6 +23,10 @@
     "./acp": {
       "types": "./dist/acp/index.d.ts",
       "default": "./dist/acp/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "default": "./dist/mcp/index.js"
     }
   },
   "files": [

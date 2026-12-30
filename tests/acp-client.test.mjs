@@ -9,6 +9,7 @@ import {
   AcpAbortError,
   AcpClient,
   AcpTimeoutError,
+  supportsImagePrompt,
   supportsSessionClose,
 } from "../dist/acp/index.js";
 
@@ -175,10 +176,86 @@ test("a silent prompt times out with AcpTimeoutError", async () => {
       await client.initialize({ name: "test-adapter", version: "1.0.0" });
       const session = await client.newSession(dir);
       await assert.rejects(
-        client.prompt(session.sessionId, "silence"),
+        client.prompt(session.sessionId, "silence", { timeoutMs: 60 }),
         (error) => error instanceof AcpTimeoutError,
       );
     },
-    { requestTimeoutMs: 60 },
+    { requestTimeoutMs: 5_000 },
+  );
+});
+
+test("supportsImagePrompt, client capabilities _meta, authenticate, mcpServers, and content blocks", async () => {
+  const updates = [];
+  await withClient(
+    "echo-prompt",
+    async (client, dir) => {
+      const init = await client.initialize({ name: "test-adapter", version: "1.0.0" });
+      assert.equal(supportsImagePrompt(init), true);
+      assert.equal(supportsImagePrompt({ protocolVersion: 1 }), false);
+      assert.deepEqual(init.agentCapabilities?.seenClientCapabilities, {
+        _meta: { "browser-auth-delegated": true },
+      });
+
+      const auth = await client.authenticate("oauth-personal", { flow: "delegated" });
+      assert.deepEqual(auth._meta, {
+        methodId: "oauth-personal",
+        receivedMeta: { flow: "delegated" },
+      });
+
+      const mcpServers = [
+        {
+          name: "pi",
+          type: "http",
+          url: "http://127.0.0.1:4321/mcp",
+          headers: [{ name: "x-pi-bridge-token", value: "tok" }],
+        },
+      ];
+      const created = await client.newSession(dir, { mcpServers });
+      assert.deepEqual(created.seenMcpServers, mcpServers);
+      const loaded = await client.loadSession(dir, created.sessionId, { mcpServers });
+      assert.deepEqual(loaded.seenMcpServers, mcpServers);
+
+      const blocks = [
+        { type: "text", text: "describe this" },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ];
+      const result = await client.prompt(created.sessionId, blocks);
+      assert.equal(result.stopReason, "end_turn");
+      const echoed = updates.find((u) => u.sessionUpdate === "agent_message_chunk")?.content?.text;
+      assert.deepEqual(JSON.parse(echoed), blocks);
+    },
+    {
+      capabilities: { _meta: { "browser-auth-delegated": true } },
+      onSessionUpdate: (_sessionId, update) => updates.push(update),
+    },
+  );
+});
+
+test("onNotification receives extension notifications and touchActivity resets prompt timeout", async () => {
+  const notifications = [];
+  let clientRef;
+  await withClient(
+    "extension-notify",
+    async (client, dir) => {
+      clientRef = client;
+      await client.initialize({ name: "test-adapter", version: "1.0.0" });
+      const session = await client.newSession(dir);
+      const result = await client.prompt(session.sessionId, "hi", { timeoutMs: 500 });
+      assert.equal(result.stopReason, "end_turn");
+      assert.deepEqual(notifications, [
+        {
+          method: "_session/retrying",
+          params: { sessionId: session.sessionId, category: "rate_limit", detail: "retrying" },
+        },
+      ]);
+    },
+    {
+      onNotification: (method, params) => {
+        notifications.push({ method, params });
+        if (method === "_session/retrying" && params?.sessionId) {
+          clientRef.touchActivity(params.sessionId);
+        }
+      },
+    },
   );
 });

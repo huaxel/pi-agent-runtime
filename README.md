@@ -80,7 +80,47 @@ await acp.dispose();
 - `onClientTool` can return `"deferred"` to answer a filesystem/terminal
   request later through `deferred.settle()`, which is how an adapter parks a
   tool call without blocking the read loop.
-- `supportsSessionClose(init)` gates `closeSession` on the agent advertising it.
+- `supportsSessionClose(init)` gates `closeSession` on the agent advertising it;
+  `supportsImagePrompt(init)` gates sending `AcpContentBlock[]` image blocks to
+  `prompt()`.
+- `newSession()` and `loadSession()` accept `mcpServers?: AcpMcpServer[]`, and
+  `authenticate(methodId, meta?)` forwards optional `_meta`.
+- `request<T>()`, `onNotification`, and `touchActivity(sessionId)` provide
+  extension escape hatches so adapters can handle vendor `_`-prefixed methods
+  and notifications without forking `AcpClient`.
+- `resolveCommand(command, fallback)`, `parseAgentVersion(output)`, and
+  `detectAgentVersion({ command, args, env, timeoutMs }, signal)` cover the
+  adapter-side launch helpers: blank overrides fall back, `--version` probes
+  are cached per command/args/PATH, never throw on failure, and cancel their
+  child when every waiter aborts. `readEnvVar(env, name, platform)` from the
+  main entrypoint handles Windows `Path`/`PATH` casing on spread env copies.
+
+## MCP bridge primitives
+
+`@juanbenjumea/pi-agent-runtime/mcp` provides the shared Streamable HTTP MCP
+server slice and tool-projection helpers used by Pi bridge adapters:
+
+- `McpServer` and `StreamableHTTPServerTransport` handle JSON-RPC 2.0 dispatch
+  (`initialize`, `ping`, `tools/list`, `tools/call`), session ids, JSON/SSE
+  framing, text and image content blocks, and bounded batch sizes without
+  pulling in the full MCP SDK dependency tree.
+- `projectBridgeTools(sources, { reserved, exclude, maxTools })`,
+  `normalizeBridgeInputSchema(schema)`, and `bridgeToolsFingerprint(tools)`
+  sanitize host tool names into MCP-safe identifiers, rename collisions with
+  bridge built-ins, unwrap unambiguous root schema compositions without
+  discarding ambiguous `oneOf`/`anyOf` roots, and sort the catalog so tool-order
+  permutations do not invalidate prompt caches.
+- `startMcpBridge(options)` runs the hardened loopback bridge: 127.0.0.1 bind,
+  exact Host and per-bridge token checks, bounded body and structural input
+  budget, MCP session table with optional cap and idle reaping, and the
+  park/escalate/poll loop (`bridge_poll_result`). Adapters supply their tools
+  and optional synchronous built-ins via `extraTools`; oversized results can be
+  retained and served through `bridge_read_result` when `resultPaging` is set.
+  The returned handle exposes `descriptor` (for an ACP `mcpServers` entry),
+  `setTools`, `setParkHandler`, `completePark`, `failAllParks`, `discardParks`,
+  `reapIdleSessions`, and `close`. Adapters can also choose a token header and
+  bind port, append usage hints through `toolDescription`, and filter the
+  advertised catalog with `filterAdvertisedTools`.
 
 ## Reading stdout frames
 
@@ -145,6 +185,17 @@ Key order is by UTF-16 code unit, not `localeCompare`: a locale-dependent
 ordering would make the same settings hash differently on two machines, and the
 mismatch reads as a configuration change — the warm worker is replaced and its
 prompt cache is lost.
+
+## Transcript sync and reuse
+
+`anchorOf(messages)` computes a count and canonical digest of conversational
+(non-system) messages. `decideReuse(sync, current, { instructionsReplenishable })`
+decides whether a warm worker can continue with a `{ kind: "delta", from }`
+prompt or must rebuild with `{ kind: "full", reason }` (`no-completed-turn`,
+`instructions-changed`, `catalog-changed`, `history-rewritten`, or
+`no-new-message`). Setting `instructionsReplenishable: true` lets an adapter
+keep the warm conversation across a system-prompt change and receive
+`instructionsChanged: true` on the delta decision.
 
 ## Verification
 

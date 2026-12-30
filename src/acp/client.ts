@@ -3,10 +3,13 @@ import {
   AGENT_METHODS,
   CLIENT_METHODS,
   PROTOCOL_VERSION,
+  type AcpAuthenticateResult,
   type AcpClientCapabilities,
   type AcpConfigOption,
+  type AcpContentBlock,
   type AcpImplementation,
   type AcpInitializeResult,
+  type AcpMcpServer,
   type AcpPermissionOutcome,
   type AcpPermissionRequest,
   type AcpPromptResult,
@@ -110,6 +113,8 @@ export interface AcpClientOptions {
   /** How long an aborted request waits for the agent to acknowledge the cancel. */
   abortGraceMs?: number;
   onSessionUpdate?: (sessionId: string, update: AcpSessionUpdate) => void;
+  /** Receives JSON-RPC notifications other than `session/update` (e.g. vendor extensions). */
+  onNotification?: (method: string, params: unknown) => void;
   onPermissionRequest?: PermissionHandler;
   /**
    * Client tools to advertise. Omit to advertise none, which makes the agent do
@@ -139,7 +144,7 @@ interface PendingRequest {
   activityPauses?: number;
 }
 
-interface RequestOptions {
+export interface AcpRequestOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   /** Hard upper bound when `resetOnActivity` keeps extending `timeoutMs`. */
@@ -248,16 +253,34 @@ export class AcpClient {
     const described: Record<string, unknown> = {};
     if (Object.keys(fs).length > 0) described.fs = fs;
     if (capabilities.terminal) described.terminal = true;
+    if (capabilities._meta && Object.keys(capabilities._meta).length > 0) {
+      described._meta = { ...capabilities._meta };
+    }
     return described;
+  }
+
+  async authenticate(
+    methodId: string,
+    meta?: Record<string, unknown>,
+    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  ): Promise<AcpAuthenticateResult> {
+    const params: Record<string, unknown> = { methodId };
+    if (meta && Object.keys(meta).length > 0) params._meta = meta;
+    const result = await this.request<AcpAuthenticateResult | null | undefined>(
+      AGENT_METHODS.authenticate,
+      params,
+      options,
+    );
+    return result ?? {};
   }
 
   async newSession(
     cwd: string,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
   ): Promise<AcpSessionNewResult> {
     return this.request<AcpSessionNewResult>(
       AGENT_METHODS.newSession,
-      { cwd, mcpServers: [] },
+      { cwd, mcpServers: options.mcpServers ?? [] },
       options,
     );
   }
@@ -266,11 +289,11 @@ export class AcpClient {
   async loadSession(
     cwd: string,
     sessionId: string,
-    options: { signal?: AbortSignal; timeoutMs?: number } = {},
+    options: { signal?: AbortSignal; timeoutMs?: number; mcpServers?: AcpMcpServer[] } = {},
   ): Promise<AcpSessionLoadResult> {
     return this.request<AcpSessionLoadResult>(
       AGENT_METHODS.loadSession,
-      { cwd, sessionId, mcpServers: [] },
+      { cwd, sessionId, mcpServers: options.mcpServers ?? [] },
       options,
     );
   }
@@ -308,9 +331,11 @@ export class AcpClient {
    */
   async prompt(
     sessionId: string,
-    text: string,
+    content: string | readonly AcpContentBlock[],
     options: { signal?: AbortSignal; timeoutMs?: number; maxTimeoutMs?: number } = {},
   ): Promise<AcpPromptResult> {
+    const prompt: AcpContentBlock[] =
+      typeof content === "string" ? [{ type: "text", text: content }] : [...content];
     const maxTimeoutMs =
       options.maxTimeoutMs !== undefined
         ? options.maxTimeoutMs
@@ -319,7 +344,7 @@ export class AcpClient {
           : Math.max(DEFAULT_PROMPT_MAX_TIMEOUT_MS, options.timeoutMs ?? 0);
     return this.request<AcpPromptResult>(
       AGENT_METHODS.prompt,
-      { sessionId, prompt: [{ type: "text", text }] },
+      { sessionId, prompt },
       {
         signal: options.signal,
         timeoutMs: options.timeoutMs,
@@ -385,7 +410,7 @@ export class AcpClient {
     return this.child.stderrTail();
   }
 
-  async request<T>(method: string, params: unknown, options: RequestOptions = {}): Promise<T> {
+  async request<T>(method: string, params: unknown, options: AcpRequestOptions = {}): Promise<T> {
     if (this.settled) {
       throw new AcpError(`cannot send ${method}: connection is closed`);
     }
@@ -577,7 +602,10 @@ export class AcpClient {
   }
 
   private onNotification(method: string, params: unknown): void {
-    if (method !== CLIENT_METHODS.sessionUpdate) return;
+    if (method !== CLIENT_METHODS.sessionUpdate) {
+      this.options.onNotification?.(method, params);
+      return;
+    }
     const payload = params as { sessionId?: string; update?: AcpSessionUpdate } | undefined;
     if (!payload?.sessionId || !payload.update) return;
     this.touchActivity(payload.sessionId);
@@ -690,7 +718,8 @@ export class AcpClient {
     this.sendResponse({ jsonrpc: "2.0", id, error: { code, message } });
   }
 
-  private touchActivity(sessionId?: string): void {
+  /** Reset the inactivity timer for any in-flight prompt on `sessionId`. */
+  touchActivity(sessionId?: string): void {
     if (!sessionId) return;
     for (const pending of this.pending.values()) {
       if (pending.activitySessionId === sessionId) pending.resetTimer?.();

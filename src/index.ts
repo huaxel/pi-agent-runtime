@@ -6,9 +6,21 @@ import { clearTimeout, setTimeout } from "node:timers";
 import { killProcessTree, signalProcessTree } from "./kill-tree.js";
 
 export { canonicalJson, digest, textFingerprint } from "./digest.js";
+export { readEnvVar } from "./env.js";
 export { evictLeastRecent, IdleReaper, type IdleReaperOptions } from "./idle.js";
 export { killProcessTree, signalProcessTree, type KillTreeOptions } from "./kill-tree.js";
 export { FrameTooLargeError, readFrames, type ReadFramesOptions } from "./read-frames.js";
+export {
+  anchorOf,
+  decideReuse,
+  type ConversationSync,
+  type DecideReuseCurrent,
+  type DecideReuseOptions,
+  type ReuseDecision,
+  type ReuseRefusal,
+  type TranscriptAnchor,
+  type TranscriptMessage,
+} from "./sync.js";
 
 export interface AgentStdioOptions {
   stderrTailBytes?: number;

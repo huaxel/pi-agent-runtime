@@ -42,6 +42,8 @@ export const CLIENT_METHODS = {
 export interface AcpClientCapabilities {
   fs?: { readTextFile?: boolean; writeTextFile?: boolean };
   terminal?: boolean;
+  /** Optional ACP capability flags such as `{ "browser-auth-delegated": true }`. */
+  _meta?: Record<string, unknown>;
 }
 
 export interface AcpReadTextFileParams {
@@ -120,11 +122,52 @@ export interface AcpAuthMethod {
   description?: string;
 }
 
+export interface AcpPromptCapabilities {
+  image?: boolean;
+  audio?: boolean;
+  embeddedContext?: boolean;
+}
+
+export interface AcpAgentCapabilities {
+  loadSession?: boolean;
+  promptCapabilities?: AcpPromptCapabilities;
+  sessionCapabilities?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface AcpInitializeResult {
   protocolVersion: number;
   agentInfo?: AcpImplementation;
-  agentCapabilities?: Record<string, unknown>;
+  agentCapabilities?: AcpAgentCapabilities;
   authMethods?: AcpAuthMethod[];
+}
+
+/** Text and inline image blocks accepted in `session/prompt` and MCP results. */
+export type AcpContentBlock = AcpTextContent | AcpImageContent;
+
+export interface AcpTextContent {
+  type: "text";
+  text: string;
+}
+
+export interface AcpImageContent {
+  type: "image";
+  /** Base64-encoded image bytes, without a data-URL prefix. */
+  data: string;
+  mimeType: string;
+  uri?: string;
+}
+
+export interface AcpAuthenticateResult {
+  _meta?: Record<string, unknown> | null;
+}
+
+/** One HTTP MCP server passed to `session/new` or `session/load`. */
+export interface AcpMcpServer {
+  name: string;
+  type: "http";
+  url: string;
+  headers: Array<{ name: string; value: string }>;
 }
 
 export interface AcpConfigSelectOption {
@@ -209,6 +252,9 @@ export interface AcpSessionUpdate {
   used?: number;
   size?: number;
   cost?: { amount: number; currency: string } | null;
+  /** Present on `available_commands_update`: registry commands plus user skills. */
+  availableCommands?: Array<{ name?: string; description?: string }> | null;
+  _meta?: Record<string, unknown> | null;
   fieldMeta?: Record<string, unknown> | null;
 }
 
@@ -231,6 +277,11 @@ export function readUsageMeta(update: AcpSessionUpdate): AcpUsageUpdateMeta | un
   const raw = update.fieldMeta ?? (update as { _meta?: Record<string, unknown> })._meta;
   if (!raw || typeof raw !== "object") return undefined;
   return raw as AcpUsageUpdateMeta;
+}
+
+/** Image blocks may be sent only when the agent explicitly advertises them. */
+export function supportsImagePrompt(init: AcpInitializeResult): boolean {
+  return init.agentCapabilities?.promptCapabilities?.image === true;
 }
 
 /** `session/close` exists in v1 only when the agent advertises it. */
