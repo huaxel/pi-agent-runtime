@@ -298,3 +298,83 @@ test("session cap refuses newcomers until idle sessions are reaped", async () =>
     await bridge.close();
   }
 });
+
+test("an escalated call survives the agent recycling its MCP session", async () => {
+  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 20, pollWaitMs: 500 });
+  try {
+    let park;
+    bridge.setParkHandler((next) => {
+      park = next;
+      return true;
+    });
+    const firstSession = await initialize(bridge);
+    const slow = await callTool(bridge, firstSession, "echo", { value: "recycle" });
+    assert.match(slow.body.result.content[0].text, /STILL RUNNING/);
+    const callId = park.callId;
+
+    // A client may recycle its session while the host tool is still running; the
+    // callId the agent already holds has to keep working across that.
+    const deleted = await fetch(bridge.descriptor.url, {
+      method: "DELETE",
+      headers: { [BRIDGE_TOKEN_HEADER]: tokenOf(bridge), "mcp-session-id": firstSession },
+    });
+    assert.equal(deleted.status, 200);
+    assert.equal(bridge.describe().pendingResults, 1, "the escalated record outlived the session");
+
+    const secondSession = await initialize(bridge);
+    assert.equal(bridge.completePark(callId, { text: "survived", isError: false }), true);
+    const poll = await callTool(bridge, secondSession, POLL_TOOL_NAME, { callId });
+    assert.equal(poll.body.result.content[0].text, "survived");
+    assert.equal(bridge.hasUnfetchedResult(callId), false);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("closing a session still fails calls that never escalated", async () => {
+  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5_000 });
+  try {
+    bridge.setParkHandler(() => true);
+    const sessionId = await initialize(bridge);
+    const parked = callTool(bridge, sessionId, "echo", { value: "never-escalates" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await fetch(bridge.descriptor.url, {
+      method: "DELETE",
+      headers: { [BRIDGE_TOKEN_HEADER]: tokenOf(bridge), "mcp-session-id": sessionId },
+    });
+    const result = await parked;
+    assert.equal(result.body.result.isError, true);
+    assert.match(result.body.result.content[0].text, /closed/i);
+    assert.equal(bridge.describe().pendingResults, 0);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("uncollected escalated records are capped instead of growing forever", async () => {
+  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5, pollWaitMs: 50 });
+  try {
+    const callIds = [];
+    bridge.setParkHandler((park) => {
+      callIds.push(park.callId);
+      return true;
+    });
+    const sessionId = await initialize(bridge);
+    for (let index = 0; index < 17; index += 1) {
+      const escalated = await callTool(bridge, sessionId, "echo", { value: String(index) });
+      assert.match(escalated.body.result.content[0].text, /STILL RUNNING/);
+    }
+    assert.equal(bridge.describe().pendingResults, 16);
+
+    // The eldest record is gone, and its poll says why rather than pretending it
+    // finished synchronously.
+    const evicted = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[0] });
+    assert.equal(evicted.body.result.isError, true);
+    assert.match(evicted.body.result.content[0].text, /stopped tracking callId/);
+    assert.equal(bridge.completePark(callIds[16], { text: "newest", isError: false }), true);
+    const newest = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[16] });
+    assert.equal(newest.body.result.content[0].text, "newest");
+  } finally {
+    await bridge.close();
+  }
+});
