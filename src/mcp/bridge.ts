@@ -34,6 +34,15 @@ export const DEFAULT_SESSION_CAP = 16;
 const EVICTION_MIN_IDLE_MS = 1_000;
 const PAGE_NOTE_RESERVE_BYTES = 360;
 const MAX_RETAINED_RESULTS = 16;
+/**
+ * Escalated records kept when nothing collects them.
+ *
+ * A record outlives the session that produced it (an agent may recycle its
+ * Streamable HTTP session mid-turn), so no session close removes it; this cap is
+ * what keeps an agent that never polls from growing the map for the bridge's
+ * life.
+ */
+const MAX_RETAINED_ESCALATIONS = 16;
 
 export interface BridgePark {
   callId: string;
@@ -270,6 +279,8 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
   const parks = new Map<string, (result: BridgeToolResult) => void>();
   const parkOwners = new Map<string, BridgeSession>();
   const escalations = new Map<string, EscalationRecord>();
+  /** Why a callId left `escalations` under the cap, so a late poll is told the truth. */
+  const droppedEscalations = new Map<string, string>();
   const retainedResults = new Map<string, { pages: string[]; isError: boolean }>();
   const sessions = new Map<string, BridgeSession>();
   const pendingSessions = new Set<BridgeSession>();
@@ -377,8 +388,18 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
           const callId = stringArg(args.callId);
           if (!callId) return toolText("Error: 'callId' argument is required.", true);
           const record = escalations.get(callId);
-          debug("bridge.poll", { callId, known: Boolean(record), ready: Boolean(record?.result) });
+          const dropped = !record ? droppedEscalations.get(callId) : undefined;
+          debug("bridge.poll", {
+            callId,
+            known: Boolean(record),
+            ready: Boolean(record?.result),
+            ...(dropped ? { dropped: true } : {}),
+          });
           if (!record) {
+            if (dropped) {
+              droppedEscalations.delete(callId);
+              return toolText(`Error: ${dropped}`, true);
+            }
             return toolText(
               `Error: no escalated bridge call "${callId}". It either finished synchronously or the callId is invalid.`,
               true,
@@ -408,6 +429,7 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
             );
           }
           escalations.delete(callId);
+          droppedEscalations.delete(callId);
           debug("bridge.poll.result", { callId, isError: record.result.isError });
           return deliverResult(record.result, record.name);
         }
@@ -491,7 +513,7 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
             didEscalate = true;
             signal.removeEventListener("abort", onAbort);
             debug("bridge.escalate", { callId, tool: bridged.piName });
-            escalations.set(callId, { name: bridged.piName });
+            retainEscalation(callId, bridged.piName);
             resolve({
               text: options.escalationMessage
                 ? options.escalationMessage({ callId, toolName: bridged.piName, pollTool })
@@ -554,19 +576,70 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
     session.parks = Math.max(0, session.parks - 1);
   };
 
+  /**
+   * Record that a call escalated, evicting the oldest record when the cap is
+   * reached so a client that never collects cannot grow the map without bound.
+   */
+  const retainEscalation = (callId: string, name: string): void => {
+    while (escalations.size >= MAX_RETAINED_ESCALATIONS) {
+      const oldest = escalations.keys().next();
+      if (oldest.done) break;
+      const evicted = escalations.get(oldest.value);
+      escalations.delete(oldest.value);
+      if (!evicted) break;
+      const hadResult = Boolean(evicted.result);
+      const wokePoll = Boolean(evicted.wakePoll);
+      const reason = hadResult
+        ? `Bridge dropped the result for callId "${oldest.value}": more than ${MAX_RETAINED_ESCALATIONS} escalated calls went uncollected.`
+        : `Bridge stopped tracking callId "${oldest.value}": more than ${MAX_RETAINED_ESCALATIONS} escalated calls went uncollected.`;
+      debug("bridge.escalation.evict", { callId: oldest.value, hadResult, wokePoll });
+      // A poll may already be waiting on this record: answer it now rather than
+      // letting it discover the gap on its next attempt.
+      evicted.result ??= { text: reason, isError: true };
+      evicted.wakePoll?.();
+      // The record is gone, so its park can never deliver anything, and a park
+      // nobody releases keeps its session unreapable — closeSession no longer
+      // clears escalated parks, so nothing else would. Records, parks, and their
+      // owners stay bounded together.
+      const owner = parkOwners.get(oldest.value);
+      if (owner) releaseOwner(oldest.value, owner);
+      parks.delete(oldest.value);
+      droppedEscalations.set(oldest.value, reason);
+    }
+    while (droppedEscalations.size > MAX_RETAINED_ESCALATIONS) {
+      const stale = droppedEscalations.keys().next();
+      if (stale.done) break;
+      droppedEscalations.delete(stale.value);
+    }
+    escalations.set(callId, { name });
+  };
+
   const closeSession = async (id: string | undefined, session: BridgeSession): Promise<void> => {
     if (session.closing) return;
     session.closing = true;
     if (id) sessions.delete(id);
     pendingSessions.delete(session);
+    let escalatedKept = 0;
+    let failedParks = 0;
     for (const [callId, owner] of [...parkOwners]) {
       if (owner !== session) continue;
       releaseOwner(callId, session);
+      // An escalated call was already answered with STILL RUNNING, so the
+      // callId the agent holds — not this session — owns the result now. Closing
+      // the session must not drop it: an agent that recycled its MCP session
+      // mid-turn still polls for it, and a bridge that forgot the record would
+      // answer every poll with "no escalated bridge call" while the call is
+      // still running.
+      if (escalations.has(callId)) {
+        escalatedKept += 1;
+        continue;
+      }
+      failedParks += 1;
       const resolve = parks.get(callId);
       parks.delete(callId);
-      escalations.delete(callId);
       resolve?.({ text: "MCP session closed.", isError: true });
     }
+    debug("bridge.session.close", { escalatedKept, failedParks });
     await session.transport.close().catch(() => undefined);
     await session.server.close().catch(() => undefined);
   };
@@ -850,6 +923,7 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
     if (sweep) clearInterval(sweep);
     failAllParks("Pi MCP bridge closed.");
     escalations.clear();
+    droppedEscalations.clear();
     retainedResults.clear();
     await Promise.all([...sessions].map(([id, session]) => closeSession(id, session)));
     for (const session of pendingSessions) {

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Keep an escalated bridge call alive when the agent's MCP session closes.
+  `closeSession` dropped the call's escalation record along with the session, so
+  an agent that recycled its Streamable HTTP session mid-turn lost the callId it
+  was holding: every later poll answered "no escalated bridge call" while the
+  host tool was still running, and `completePark` had nowhere to deliver the
+  result. Escalated records now outlive the session that produced them, and both
+  they and their delivered-but-uncollected results are capped at 16 with the
+  oldest evicted and told so on its next poll, so an agent that never collects
+  cannot grow the map for the bridge's life.
+
 ## 0.5.0
 
 - Add the `@juanbenjumea/pi-agent-runtime/mcp` subpath: the shared Streamable
