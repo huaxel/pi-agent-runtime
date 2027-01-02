@@ -588,6 +588,11 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
       // letting it discover the gap on its next attempt.
       evicted.result ??= { text: reason, isError: true };
       evicted.wakePoll?.();
+      // The park behind an evicted record can no longer deliver anything: its
+      // record is gone, and closeSession deliberately left it in place for the
+      // escalated call. Release it once no live session owns it, or a client
+      // that closes sessions mid-turn would keep every park it ever escalated.
+      if (!parkOwners.has(oldest.value)) parks.delete(oldest.value);
       droppedEscalations.set(oldest.value, reason);
     }
     while (droppedEscalations.size > MAX_RETAINED_ESCALATIONS) {

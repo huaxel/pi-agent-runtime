@@ -371,6 +371,9 @@ test("uncollected escalated records are capped instead of growing forever", asyn
     const evicted = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[0] });
     assert.equal(evicted.body.result.isError, true);
     assert.match(evicted.body.result.content[0].text, /stopped tracking callId/);
+    // This session is still alive, so its park is kept even though the record is
+    // gone: only a park no live session owns is released.
+    assert.equal(bridge.completePark(callIds[0], { text: "late", isError: false }), true);
     assert.equal(bridge.completePark(callIds[16], { text: "newest", isError: false }), true);
     const newest = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[16] });
     assert.equal(newest.body.result.content[0].text, "newest");
@@ -406,6 +409,36 @@ test("a poll already waiting on an evicted record is woken, not left to time out
     assert.equal(poll.body.result.isError, true);
     assert.match(poll.body.result.content[0].text, /stopped tracking callId/);
     assert.equal(bridge.describe().waitingPolls, 0);
+  } finally {
+    await bridge.close();
+  }
+});
+
+test("an evicted record releases its park once no live session owns it", async () => {
+  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5, pollWaitMs: 200 });
+  try {
+    const callIds = [];
+    bridge.setParkHandler((park) => {
+      callIds.push(park.callId);
+      return true;
+    });
+    // The first call escalates in a session that then closes, which is the state
+    // closeSession leaves behind on purpose.
+    const abandonedSession = await initialize(bridge);
+    await callTool(bridge, abandonedSession, "echo", { value: "abandoned" });
+    await fetch(bridge.descriptor.url, {
+      method: "DELETE",
+      headers: { [BRIDGE_TOKEN_HEADER]: tokenOf(bridge), "mcp-session-id": abandonedSession },
+    });
+    assert.equal(bridge.describe().pendingResults, 1);
+
+    // Fill the cap from a live session, then push the abandoned record out.
+    const sessionId = await initialize(bridge);
+    for (let index = 0; index < 16; index += 1) {
+      await callTool(bridge, sessionId, "echo", { value: String(index) });
+    }
+    assert.equal(bridge.completePark(callIds[0], { text: "late", isError: false }), false);
+    assert.equal(bridge.completePark(callIds[16], { text: "live", isError: false }), true);
   } finally {
     await bridge.close();
   }
