@@ -378,3 +378,35 @@ test("uncollected escalated records are capped instead of growing forever", asyn
     await bridge.close();
   }
 });
+
+test("a poll already waiting on an evicted record is woken, not left to time out", async () => {
+  // The poll's own wait is far longer than the test allows, so only a wake can
+  // answer it in time: setting the result alone would let it sit until timeout.
+  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5, pollWaitMs: 5_000 });
+  try {
+    const callIds = [];
+    bridge.setParkHandler((park) => {
+      callIds.push(park.callId);
+      return true;
+    });
+    const sessionId = await initialize(bridge);
+    for (let index = 0; index < 16; index += 1) {
+      await callTool(bridge, sessionId, "echo", { value: String(index) });
+    }
+    assert.equal(bridge.describe().pendingResults, 16);
+
+    // The agent is waiting on the eldest record when the cap evicts it.
+    const startedAt = Date.now();
+    const waiting = callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[0] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await callTool(bridge, sessionId, "echo", { value: "overflow" });
+
+    const poll = await waiting;
+    assert.ok(Date.now() - startedAt < 2_000, "the waiting poll was woken by the eviction");
+    assert.equal(poll.body.result.isError, true);
+    assert.match(poll.body.result.content[0].text, /stopped tracking callId/);
+    assert.equal(bridge.describe().waitingPolls, 0);
+  } finally {
+    await bridge.close();
+  }
+});
