@@ -388,9 +388,14 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
           const callId = stringArg(args.callId);
           if (!callId) return toolText("Error: 'callId' argument is required.", true);
           const record = escalations.get(callId);
-          debug("bridge.poll", { callId, known: Boolean(record), ready: Boolean(record?.result) });
+          const dropped = !record ? droppedEscalations.get(callId) : undefined;
+          debug("bridge.poll", {
+            callId,
+            known: Boolean(record),
+            ready: Boolean(record?.result),
+            ...(dropped ? { dropped: true } : {}),
+          });
           if (!record) {
-            const dropped = droppedEscalations.get(callId);
             if (dropped) {
               droppedEscalations.delete(callId);
               return toolText(`Error: ${dropped}`, true);
@@ -424,6 +429,7 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
             );
           }
           escalations.delete(callId);
+          droppedEscalations.delete(callId);
           debug("bridge.poll.result", { callId, isError: record.result.isError });
           return deliverResult(record.result, record.name);
         }
@@ -581,9 +587,12 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
       const evicted = escalations.get(oldest.value);
       escalations.delete(oldest.value);
       if (!evicted) break;
-      const reason = evicted.result
+      const hadResult = Boolean(evicted.result);
+      const wokePoll = Boolean(evicted.wakePoll);
+      const reason = hadResult
         ? `Bridge dropped the result for callId "${oldest.value}": more than ${MAX_RETAINED_ESCALATIONS} escalated calls went uncollected.`
         : `Bridge stopped tracking callId "${oldest.value}": more than ${MAX_RETAINED_ESCALATIONS} escalated calls went uncollected.`;
+      debug("bridge.escalation.evict", { callId: oldest.value, hadResult, wokePoll });
       // A poll may already be waiting on this record: answer it now rather than
       // letting it discover the gap on its next attempt.
       evicted.result ??= { text: reason, isError: true };
@@ -610,6 +619,8 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
     session.closing = true;
     if (id) sessions.delete(id);
     pendingSessions.delete(session);
+    let escalatedKept = 0;
+    let failedParks = 0;
     for (const [callId, owner] of [...parkOwners]) {
       if (owner !== session) continue;
       releaseOwner(callId, session);
@@ -619,11 +630,16 @@ export async function startMcpBridge(options: StartMcpBridgeOptions = {}): Promi
       // mid-turn still polls for it, and a bridge that forgot the record would
       // answer every poll with "no escalated bridge call" while the call is
       // still running.
-      if (escalations.has(callId)) continue;
+      if (escalations.has(callId)) {
+        escalatedKept += 1;
+        continue;
+      }
+      failedParks += 1;
       const resolve = parks.get(callId);
       parks.delete(callId);
       resolve?.({ text: "MCP session closed.", isError: true });
     }
+    debug("bridge.session.close", { escalatedKept, failedParks });
     await session.transport.close().catch(() => undefined);
     await session.server.close().catch(() => undefined);
   };

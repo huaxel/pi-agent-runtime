@@ -300,7 +300,13 @@ test("session cap refuses newcomers until idle sessions are reaped", async () =>
 });
 
 test("an escalated call survives the agent recycling its MCP session", async () => {
-  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 20, pollWaitMs: 500 });
+  const debugEvents = [];
+  const bridge = await startMcpBridge({
+    tools: [ECHO_TOOL],
+    escalateAfterMs: 20,
+    pollWaitMs: 500,
+    onDebug: (event, data) => debugEvents.push({ event, data }),
+  });
   try {
     let park;
     bridge.setParkHandler((next) => {
@@ -320,6 +326,15 @@ test("an escalated call survives the agent recycling its MCP session", async () 
     });
     assert.equal(deleted.status, 200);
     assert.equal(bridge.describe().pendingResults, 1, "the escalated record outlived the session");
+    assert.ok(
+      debugEvents.some(
+        (entry) =>
+          entry.event === "bridge.session.close" &&
+          entry.data?.escalatedKept === 1 &&
+          entry.data?.failedParks === 0,
+      ),
+      "debug log records that session close kept the escalated call",
+    );
 
     const secondSession = await initialize(bridge);
     assert.equal(bridge.completePark(callId, { text: "survived", isError: false }), true);
@@ -385,7 +400,13 @@ test("uncollected escalated records are capped instead of growing forever", asyn
 test("a poll already waiting on an evicted record is woken, not left to time out", async () => {
   // The poll's own wait is far longer than the test allows, so only a wake can
   // answer it in time: setting the result alone would let it sit until timeout.
-  const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5, pollWaitMs: 5_000 });
+  const debugEvents = [];
+  const bridge = await startMcpBridge({
+    tools: [ECHO_TOOL],
+    escalateAfterMs: 5,
+    pollWaitMs: 5_000,
+    onDebug: (event, data) => debugEvents.push({ event, data }),
+  });
   try {
     const callIds = [];
     bridge.setParkHandler((park) => {
@@ -409,6 +430,20 @@ test("a poll already waiting on an evicted record is woken, not left to time out
     assert.equal(poll.body.result.isError, true);
     assert.match(poll.body.result.content[0].text, /stopped tracking callId/);
     assert.equal(bridge.describe().waitingPolls, 0);
+    assert.ok(
+      debugEvents.some(
+        (entry) =>
+          entry.event === "bridge.escalation.evict" &&
+          entry.data?.callId === callIds[0] &&
+          entry.data?.hadResult === false &&
+          entry.data?.wokePoll === true,
+      ),
+      "debug log records the eviction and that it woke a waiting poll",
+    );
+    // Delivering the error to the woken poll consumes the one-shot dropped notice.
+    const retry = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[0] });
+    assert.equal(retry.body.result.isError, true);
+    assert.match(retry.body.result.content[0].text, /no escalated bridge call/);
   } finally {
     await bridge.close();
   }
