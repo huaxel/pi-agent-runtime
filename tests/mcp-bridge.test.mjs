@@ -371,9 +371,9 @@ test("uncollected escalated records are capped instead of growing forever", asyn
     const evicted = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[0] });
     assert.equal(evicted.body.result.isError, true);
     assert.match(evicted.body.result.content[0].text, /stopped tracking callId/);
-    // This session is still alive, so its park is kept even though the record is
-    // gone: only a park no live session owns is released.
-    assert.equal(bridge.completePark(callIds[0], { text: "late", isError: false }), true);
+    // The park went with the record, even though this session is still alive: a
+    // record cannot deliver, so keeping its park only pins the session.
+    assert.equal(bridge.completePark(callIds[0], { text: "late", isError: false }), false);
     assert.equal(bridge.completePark(callIds[16], { text: "newest", isError: false }), true);
     const newest = await callTool(bridge, sessionId, POLL_TOOL_NAME, { callId: callIds[16] });
     assert.equal(newest.body.result.content[0].text, "newest");
@@ -414,7 +414,7 @@ test("a poll already waiting on an evicted record is woken, not left to time out
   }
 });
 
-test("an evicted record releases its park once no live session owns it", async () => {
+test("an evicted record releases the park closeSession left behind", async () => {
   const bridge = await startMcpBridge({ tools: [ECHO_TOOL], escalateAfterMs: 5, pollWaitMs: 200 });
   try {
     const callIds = [];
@@ -432,7 +432,7 @@ test("an evicted record releases its park once no live session owns it", async (
     });
     assert.equal(bridge.describe().pendingResults, 1);
 
-    // Fill the cap from a live session, then push the abandoned record out.
+    // Fill the cap from a second session, then push the abandoned record out.
     const sessionId = await initialize(bridge);
     for (let index = 0; index < 16; index += 1) {
       await callTool(bridge, sessionId, "echo", { value: String(index) });
